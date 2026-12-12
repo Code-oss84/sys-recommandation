@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from sqlalchemy import select
 
-from app.db import User
+from app.db import Feedback, User
 from app.recommenders.base import ModelUnavailable
 from app.recommenders.mmr import select_mmr
 from app.recommenders.registry import REGISTRY
@@ -91,7 +91,7 @@ def test_model_missing_is_not_silently_replaced(monkeypatch):
 
 def test_admin_catalogue_sources_parameters_and_permissions(client,fake_encoder):
     catalogue=client.get('/algorithms').json()
-    assert len([a for a in catalogue['algorithms'] if a['family']=='content'])==5
+    assert {'tfidf','tfidf_mmr','embeddings','embeddings_mmr','hybrid_content_mmr'} <= {a['id'] for a in catalogue['algorithms'] if a['family']=='content'}
     assert not any('sources' in a for a in catalogue['algorithms'])
     assert client.get('/admin/algorithms').status_code==403
     assert client.get('/admin/algorithms/tfidf').status_code==403
@@ -135,3 +135,57 @@ def test_archived_and_unpublished_content_not_recommended(client,fake_encoder):
         response=client.get('/recommendations?algorithm='+id_)
         assert response.status_code==200
         assert [item['id'] for item in response.json()['items']]==['file-1']
+
+
+def rated_resources():
+    return [SimpleNamespace(id=key, title='Titre ' + key, topic='Sujet', tags=[], description='Description ' + key) for key in ('A', 'B', 'C', 'D')]
+
+
+TP_RATINGS = {'u': {'A': 5.0, 'B': 3.0, 'C': 1.0}, 'v': {'A': 4.0, 'B': 3.0, 'C': 2.0, 'D': 5.0}, 'w': {'A': 5.0, 'B': 3.0, 'C': 1.0, 'D': 2.0}}
+
+
+def test_user_knn_tp_example_and_tie_break():
+    data=rated_resources()
+    parameters={'k':2,'lambda':2,'n_min':2}
+    result=recommend('user_knn',data,[],{},1,parameters,'u',TP_RATINGS)
+    assert result['effective_algorithm']=='user_knn' and not result['fallback']
+    assert result['ranked'][0][0].id=='D'
+    assert result['ranked'][0][1]==pytest.approx(3.5)
+    result=recommend('user_knn',data,[],{},1,{**parameters,'k':1},'u',TP_RATINGS)
+    assert result['ranked'][0][1]==pytest.approx(5.0)
+    assert result['metadata']['rated_items']==3
+
+
+def test_item_knn_tp_example():
+    result=recommend('item_knn',rated_resources(),[],{},1,{'k':2,'lambda':2,'n_min':2},'u',TP_RATINGS)
+    assert result['effective_algorithm']=='item_knn'
+    assert result['ranked'][0][0].id=='D'
+    assert result['ranked'][0][1]==pytest.approx(1.0)
+
+
+def test_collaborative_fallback_and_flat_ratings():
+    data=rated_resources()
+    for id_ in ('user_knn','item_knn'):
+        result=recommend(id_,data,[],{'D':2},1,{},'inconnu',{})
+        assert result['fallback'] and result['effective_algorithm']=='popular'
+        assert result['ranked'][0][0].id=='D'
+        flat={'u':{'A':3.0,'B':3.0},'v':{'A':3.0,'B':3.0,'D':5.0}}
+        result=recommend(id_,data,[],{},1,{},'u',flat)
+        assert result['effective_algorithm']=='popular'
+
+
+def test_collaborative_preview_uses_selected_user(client):
+    with client.app.state.sessions() as db:
+        db.scalar(select(User).where(User.email=='demo@example.com')).role='admin'
+        for id_ in ('learner-1','learner-2'):
+            db.add(User(id=id_,email=id_+'@example.com',password_hash='x',interests=[]))
+        for user_id, resource_id, useful in [('learner-1','video-1',True),('learner-1','file-1',False),('learner-1','video-2',True),('learner-2','video-1',True),('learner-2','file-1',False)]:
+            db.add(Feedback(user_id=user_id,resource_id=resource_id,useful=useful))
+        db.commit()
+    detail=client.get('/admin/algorithms/user_knn').json()
+    assert {s['path'] for s in detail['sources']} >= {'app/recommenders/collaborative.py','app/recommenders/ratings.py'}
+    result=client.post('/admin/algorithms/user_knn/preview',json={'user_id':'learner-2','limit':1,'parameters':{'k':2,'lambda':2,'n_min':2}})
+    assert result.status_code==200
+    assert result.json()['effective_algorithm']=='user_knn'
+    assert result.json()['items'][0]['id']=='video-2'
+    assert client.post('/admin/algorithms/user_knn/preview',json={'user_id':'learner-2','parameters':{'n_min':11}}).status_code==422

@@ -8,6 +8,8 @@ class Context:
     documents: tuple[str, ...]
     profile: str
     popularity: tuple[int, ...]
+    user_id: str = ''
+    ratings: dict = field(default_factory=dict)
 
 
 @dataclass

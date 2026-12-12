@@ -6,7 +6,7 @@ Plateforme pédagogique de vidéos et de fichiers pour expérimenter des systèm
 
 Le tableau de bord, les exports pseudonymisés et la politique de conservation sont accessibles dans Administration → Analyse des interactions. Voir [le guide de la version 0.3](docs/ANALYTICS.md).
 
-Les cinq nouvelles variantes TF-IDF/embeddings/MMR sont consultables et testables dans Administration → Algorithmes. Voir [le guide des algorithmes](docs/ALGORITHMS.md).
+Les cinq variantes TF-IDF/embeddings/MMR et deux méthodes collaboratives User-KNN/Item-KNN sont consultables et testables dans Administration → Algorithmes. Voir [le guide des algorithmes](docs/ALGORITHMS.md).
 
 ## Lancer la version actuelle
 
@@ -92,14 +92,26 @@ Pour le MVP, conserver les événements dans PostgreSQL avec index sur utilisate
 | GET /admin/analytics | Indicateurs agrégés |
 | GET /admin/exports | Export pseudonymisé et borné dans le temps |
 
+## Algorithmes de recommandation utilisés
+
+Interface commune : `recommend(...) -> ranked_items` avec repli explicite sur la popularité quand le signal manque. Les méthodes sont enregistrées dans `backend/app/recommenders/registry.py` et testables dans **Administration → Algorithmes**.
+
+| Famille | Identifiant | Nom | Principe |
+|---|---|---|---|
+| Contenu | `tfidf` | TF-IDF + cosinus | Similarité lexicale entre intérêts déclarés et métadonnées (titre, thème, tags, description). |
+| Contenu | `TfidfV2` | TF-IDF + cosinus (v2) | Variante TF-IDF de travail, même pipeline lexical. |
+| Contenu | `tfidf_mmr` | TF-IDF + MMR | Sélection lexicale puis diversification MMR (pertinence/redondance). |
+| Contenu | `embeddings` | Sentence Transformers + cosinus | Similarité sémantique avec `paraphrase-multilingual-MiniLM-L12-v2` (CPU, local). |
+| Contenu | `embeddings_mmr` | Sentence Transformers + MMR | Candidats sémantiques puis diversification MMR. |
+| Contenu | `hybrid_content_mmr` | TF-IDF + embeddings + MMR | Fusion pondérée lexical/sémantique (`α`) puis MMR. |
+| Collaboratif | `user_knn` | User-KNN (Pearson) | Voisins utilisateurs corrélés sur la matrice d’interactions ; prédiction `r̄(u)+Σsim*(r(v,i)-r̄(v))/Σ|sim|`, atténuation `min(n,λ)/λ`. |
+| Collaboratif | `item_knn` | Item-KNN (Pearson) | Ressources similaires selon les co-interactions ; score `Σsim(i,j)*r(u,j)/Σ|sim|`. |
+| Référence | `popular` | Popularité | Nombre d’utilisateurs distincts ayant interagi. |
+| Référence | `content` | Similarité lexicale historique | Référence Jaccard conservée pour compatibilité. |
+
+Notes collaboratives : la matrice utilisateur/ressource est construite depuis les sessions, la couverture vidéo, les téléchargements et les retours explicites (`backend/app/recommenders/ratings.py`). Sans historique/voisins exploitables, la méthode retombe explicitement sur `popular`.
+
 ## Algorithmes et expérimentation
-
-Interface commune : `recommend(user_id, limit, context) -> ranked_items`. Le serveur choisit le modèle ; l’apprenant ne peut pas imposer une variante arbitraire.
-
-1. Référence aléatoire avec graine enregistrée et référence de popularité.
-2. Similarité de contenu : TF-IDF sur titre/description/tags, intérêts déclarés et historique.
-3. Variante enrichie par couverture vidéo, répétitions et retours explicites, avec pondérations documentées et versionnées.
-4. Filtrage collaboratif ou hybride en extension si les interactions sont assez nombreuses.
 
 Comparer les variantes avec et sans signaux vidéo en gardant les mêmes candidats, dates de coupure et règles d’exclusion. Prévoir un repli populaire/par intérêts pour les nouveaux utilisateurs et des contenus récents pour les nouvelles ressources. Éviter de surpondérer mécaniquement le nombre de pauses ou de retours arrière.
 
